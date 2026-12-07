@@ -59,34 +59,117 @@ end, { name = "aard-map-capture" })
 
 
 -----------------------------------------------------------------------
--- 2. ROOMCHARS -> "roomchars" pane
+-- 2. ROOM CHARS & ITEMS -> "roomchars" pane (Color-coded)
+-- Requires in-game: `tags roomchars on` and `tags roomobjs on`
 -----------------------------------------------------------------------
-local capturing_chars = false
+local room_players = {}
+local room_npcs    = {}
+local room_items   = {}
 
+local capturing_chars = false
+local capturing_objs  = false
+
+local function render_room_entities()
+  rune.pane.clear("roomchars")
+
+  -- 1. Players (Bold Cyan)
+  for _, line in ipairs(room_players) do
+    rune.pane.write("roomchars", rune.style.bold(rune.style.cyan(" [P] " .. line)))
+  end
+
+  -- 2. NPCs / Mobs (Bold Green if Quest mob, Yellow otherwise)
+  for _, line in ipairs(room_npcs) do
+    if line:find("(Quest)", 1, true) then
+      rune.pane.write("roomchars", rune.style.bold(rune.style.green(" [Q] " .. line)))
+    else
+      rune.pane.write("roomchars", rune.style.yellow(" [M] " .. line))
+    end
+  end
+
+  -- 3. Items on the ground (White/Default with [I] tag)
+  if #room_items > 0 then
+    if (#room_players + #room_npcs) > 0 then
+      rune.pane.write("roomchars", " --------------------")
+    end
+    for _, line in ipairs(room_items) do
+      rune.pane.write("roomchars", " [I] " .. line)
+    end
+  end
+
+  if (#room_players + #room_npcs + #room_items) == 0 then
+    rune.pane.write("roomchars", " (Empty room)")
+  end
+end
+
+-- Capture {roomchars} (Players + NPCs)
 rune.trigger.regex("^.*$", function(_, ctx)
   local clean = ctx.line:clean()
 
   if clean:find("{roomchars}", 1, true) then
     capturing_chars = true
-    rune.pane.clear("roomchars")
+    room_players = {}
+    room_npcs = {}
     return false
   end
 
   if clean:find("{/roomchars}", 1, true) then
     capturing_chars = false
+    render_room_entities()
     return false
   end
 
   if capturing_chars and clean:find("hp ", 1, true) and clean:find("tnl]", 1, true) then
     capturing_chars = false
+    render_room_entities()
     return
   end
 
   if capturing_chars then
-    rune.pane.write("roomchars", ctx.line:raw())
+    local trimmed = clean:match("^%s*(.-)%s*$")
+    if trimmed ~= "" then
+      if trimmed:find("(Player)", 1, true) then
+        -- Strip "(Player) " prefix since [P] + cyan already marks them
+        local short = trimmed:gsub("^%(Player%)%s*", "")
+        table.insert(room_players, short)
+      else
+        table.insert(room_npcs, trimmed)
+      end
+    end
     return false
   end
 end, { name = "aard-roomchars-capture" })
+
+-- Capture {roomobjs} (Items on the ground)
+rune.trigger.regex("^.*$", function(_, ctx)
+  local clean = ctx.line:clean()
+
+  if clean:find("{roomobjs}", 1, true) then
+    capturing_objs = true
+    room_items = {}
+    return false
+  end
+
+  if clean:find("{/roomobjs}", 1, true) then
+    capturing_objs = false
+    render_room_entities()
+    return false
+  end
+
+  if capturing_objs and clean:find("hp ", 1, true) and clean:find("tnl]", 1, true) then
+    capturing_objs = false
+    render_room_entities()
+    return
+  end
+
+  if capturing_objs then
+    local trimmed = clean:match("^%s*(.-)%s*$")
+    if trimmed ~= "" then
+      table.insert(room_items, trimmed)
+    end
+    return false
+  end
+end, { name = "aard-roomobjs-capture" })
+
 
 -----------------------------------------------------------------------
 -- 3. CHANNELS, GROUP CHAT (GTELL) & TELLS -> "chat" pane
