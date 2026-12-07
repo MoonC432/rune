@@ -406,77 +406,126 @@ rune.alias.exact("slots", function()
 end)
 
 -----------------------------------------------------------------------
--- 8. ACTIVE BUFFS / AFFECTS TRACKER -> "affects" pane
+-- 8. ACTIVE BUFFS & MODIFIERS TRACKER -> "affects" pane
+-----------------------------------------------------------------------
 local active_affects = {}
-local gag_next_saff = false
+local passive_mods   = {}
+local capturing_mods = false
+local gag_next_saff  = false
+
 local function render_affects()
-rune.pane.clear("affects")
-local names = {}
-for name, _ in pairs(active_affects) do
-table.insert(names, name)
+  rune.pane.clear("affects")
+  local names = {}
+  for name, _ in pairs(active_affects) do
+    table.insert(names, name)
+  end
+  table.sort(names)
+
+  if #names == 0 then
+    rune.pane.write("affects", rune.style.yellow(" (No active buffs)"))
+  else
+    for _, name in ipairs(names) do
+      local dur = active_affects[name]
+      if dur and dur ~= "" then
+        local line = string.format(" %-18s %s", name, dur)
+        local num = tonumber(dur:match("(%d+)"))
+        if num and num <= 2 then
+          rune.pane.write("affects", rune.style.bold(rune.style.red(line)))
+        else
+          rune.pane.write("affects", rune.style.green(line))
+        end
+      else
+        rune.pane.write("affects", rune.style.green(" " .. name))
+      end
+    end
+  end
+
+  -- Show passive skill/spell modifiers from `aff` if any exist
+  local mod_names = {}
+  for name, _ in pairs(passive_mods) do
+    table.insert(mod_names, name)
+  end
+  if #mod_names > 0 then
+    table.sort(mod_names)
+    rune.pane.write("affects", " --------------------")
+    for _, name in ipairs(mod_names) do
+      rune.pane.write("affects", rune.style.cyan(string.format(" %-18s %s", name, passive_mods[name])))
+    end
+  end
 end
-table.sort(names)
-if #names == 0 then
-rune.pane.write("affects", rune.style.yellow(" (No active buffs)"))
-return
-end
-for _, name in ipairs(names) do
-local dur = active_affects[name]
-if dur and dur ~= "" then
-local line = string.format(" %-18s %s", name, dur)
-local num = tonumber(dur:match("(%d+)"))
-if num and num <= 2 then
-rune.pane.write("affects", rune.style.bold(rune.style.red(line)))
-else
-rune.pane.write("affects", rune.style.green(line))
-end
-else
-rune.pane.write("affects", rune.style.green(" " .. name))
-end
-end
-end
--- Live updates via tags afftags on
-rune.trigger.regex("^\{affon\}([^,]+)(?:,(.))?$", function(m)
-local spell = m[1]:match("^%s(.-)%s*$")
-local dur   = m[2] and m[2]:match("^%s*(.-)%s*$") or ""
-active_affects[spell] = dur
-render_affects()
-return false
+
+-- Live updates via `tags afftags on`
+rune.trigger.regex("^\\{affon\\}([^,]+)(?:,(.*))?$", function(m)
+  local spell = m[1]:match("^%s*(.-)%s*$")
+  local dur   = m[2] and m[2]:match("^%s*(.-)%s*$") or ""
+  active_affects[spell] = dur
+  render_affects()
+  return false
 end, { name = "aard-affon" })
-rune.trigger.regex("^\{affoff\}(.+)$", function(m)
-local spell = m[1]:match("^%s*(.-)%s*$")
-active_affects[spell] = nil
-render_affects()
-return false
+
+rune.trigger.regex("^\\{affoff\\}(.+)$", function(m)
+  local spell = m[1]:match("^%s*(.-)%s*$")
+  active_affects[spell] = nil
+  render_affects()
+  return false
 end, { name = "aard-affoff" })
--- Parse saff output (matches both Spell : ... and Skill : ...)
+
+-- Capture `aff` skill/spell modifiers block
+rune.trigger.regex("^You have the following skill/spell modifiers:", function()
+  capturing_mods = true
+  passive_mods = {}
+end, { name = "aard-aff-mods-start" })
+
+rune.trigger.regex("^\\s*([A-Za-z' -]+?)\\s+:\\s*([+-]?\\d+)\\s*$", function(m)
+  if not capturing_mods then return end
+  local skill = m[1]:match("^%s*(.-)%s*$")
+  local val   = m[2]:match("^%s*(.-)%s*$")
+  passive_mods[skill] = val
+  render_affects()
+end, { name = "aard-aff-mods-line" })
+
+-- Optional: gag raw {sfail}... spell-failure tags from main output
+rune.trigger.regex("^\\{sfail\\}", function()
+  return false
+end, { name = "aard-gag-sfail" })
+
+
+-- Parse `saff` / `aff` active buffs
 rune.trigger.regex("^You are affected by the following:", function()
-active_affects = {}
-render_affects()
-if gag_next_saff then return false end
+  capturing_mods = false
+  active_affects = {}
+  render_affects()
+  if gag_next_saff then return false end
 end, { name = "aard-saff-header" })
-rune.trigger.regex("^(?:Spell|Skill)\s*:\s*(.+?)\s*\(([^)]+)\)", function(m)
-local spell = m[1]:match("^%s*(.-)%s*$")
-local dur   = m[2]:match("^%s*(.-)%s*$")
-active_affects[spell] = dur
-render_affects()
-if gag_next_saff then return false end
+
+rune.trigger.regex("^(?:Spell|Skill)\\s*:\\s*(.+?)\\s*\\(([^)]+)\\)", function(m)
+  local spell = m[1]:match("^%s*(.-)%s*$")
+  local dur   = m[2]:match("^%s*(.-)%s*$")
+  active_affects[spell] = dur
+  render_affects()
+  if gag_next_saff then return false end
 end, { name = "aard-saff-line" })
-rune.trigger.regex("^You are affected by \d+ skills? and \d+ spells?\.", function()
-if gag_next_saff then
-gag_next_saff = false
-return false
-end
+
+rune.trigger.regex("^You are affected by \\d+ skills? and \\d+ spells?\\.", function()
+  capturing_mods = false
+  if gag_next_saff then
+    gag_next_saff = false
+    return false
+  end
 end, { name = "aard-saff-footer" })
-rune.trigger.regex("^You are not affected by any spells\.", function()
-active_affects = {}
-render_affects()
-if gag_next_saff then
-gag_next_saff = false
-return false
-end
+
+rune.trigger.regex("^You are not affected by any skills or spells\\.", function()
+  capturing_mods = false
+  active_affects = {}
+  render_affects()
+  if gag_next_saff then
+    gag_next_saff = false
+    return false
+  end
 end, { name = "aard-saff-empty" })
+
 render_affects()
+
 
 -- 9. GROUP / PARTY TRACKER -> "group" pane (via GMCP Group)
 
