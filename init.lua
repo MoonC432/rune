@@ -1,80 +1,37 @@
 -- ~/.config/rune/init.lua
--- Ergonomic layout:
---   Left (width 56):   chat (top) + [map | roomchars] side-by-side (bottom-left)
---   Center:            events (compact top strip) + output (main combat/room scroll)
---   Right (width 34):  affects (top-right buffs) + group (bottom-right party stats)
+-- Thin bootstrapper: sets module path, clears cached modules on /reload,
+-- applies a reusable layout, and delegates to the active game entrypoint.
 
-rune.ui.layout({
-  type = "column",
-  children = {
-    {
-      type = "row",
-      children = {
-        -- LEFT COLUMN: Chat (top) + Map & Roomchars side-by-side (bottom-left)
-        {
-          type = "column",
-          size = 56,
-          children = {
-            { type = "pane", name = "chat" },
-            {
-              type = "row",
-              size = 24,
-              children = {
-                { type = "pane", name = "map", size = 32 },
-                { type = "pane", name = "roomchars" },
-              },
-            },
-          },
-        },
+local config_dir = (os.getenv("XDG_CONFIG_HOME") or (os.getenv("HOME") .. "/.config")) .. "/rune"
+package.path = config_dir .. "/?.lua;" .. config_dir .. "/?/init.lua;" .. package.path
 
-        -- CENTER COLUMN: Compact Events strip (top) + Main Output (center)
-        {
-          type = "column",
-          children = {
-            { type = "pane", name = "events", size = 5, border = "horizontal" },
-            { type = "pane", name = "output", border = "none" },
-          },
-        },
+-- Ensure /reload picks up edits inside modules/
+for name in pairs(package.loaded) do
+  if name == "aardwolf" or name:match("^modules%.") then
+    package.loaded[name] = nil
+  end
+end
 
-        -- RIGHT COLUMN: Combat Status (Active Buffs top + Group Party Stats bottom)
-        {
-          type = "column",
-          size = 34,
-          children = {
-            { type = "pane", name = "affects" },
-            { type = "pane", name = "group", size = 14 },
-          },
-        },
-      },
-    },
-    { type = "input" },
-    { type = "bar", name = "status" },
+local game = (os.getenv("RUNE_GAME") or "aardwolf"):lower():gsub("[^%w_-]", "_")
+local core = require("modules.core")
+core.set_game(game)
+
+rune.config.set("mouse", true)
+
+local layout = require("modules.layout")
+layout.apply(core, {
+  left_size = 62,
+  map_row_size = 24,
+  map_size = 32,
+  events_size = 5,
+  right_size = 34,
+  group_size = 14,
+  toggles = {
+    f1 = { "chat", "map", "roomchars" },
+    f2 = { "affects", "group" },
+    f3 = { "events" },
+    f4 = { "group" },
   },
 })
 
--- F1: Toggle Left Column (Chat + Map + Roomchars)
-rune.bind("f1", function()
-  rune.pane.toggle("chat")
-  rune.pane.toggle("map")
-  rune.pane.toggle("roomchars")
-end)
-
--- F2: Toggle Right Combat Column (Affects + Group)
-rune.bind("f2", function()
-  rune.pane.toggle("affects")
-  rune.pane.toggle("group")
-end)
-
--- F3: Toggle Top Events Strip
-rune.bind("f3", function()
-  rune.pane.toggle("events")
-end)
-
--- F4: Toggle Group Pane Only
-rune.bind("f4", function()
-  rune.pane.toggle("group")
-end)
-
--- Load Aardwolf scripts
-package.loaded["aardwolf"] = nil
-require("aardwolf")
+require(game)
