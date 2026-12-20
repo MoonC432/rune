@@ -14,6 +14,7 @@ end
 
 local game = (os.getenv("RUNE_GAME") or "aardwolf"):lower():gsub("[^%w_-]", "_")
 local core = require("modules.core")
+core.default_game = game
 core.set_game(game)
 
 rune.config.set("mouse", true)

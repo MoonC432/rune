@@ -22,6 +22,7 @@ local modules = {
   "modules.quickslots",
   "modules.affects",
   "modules.group",
+  "modules.showmap"
 }
 
 for _, mod_name in ipairs(modules) do

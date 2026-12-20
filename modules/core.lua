@@ -1,24 +1,158 @@
+-- ~/.config/rune/modules/core.lua
 local M = {}
 
 local state = {
-  game = "default",
-  character = "default",
-  loaded_path = nil,
+  game = nil,
+  character = nil,
   sync_flags = { time = false, saff = false },
   listeners = {},
 }
 
-function M.sanitize_key(val, fallback)
-  if type(val) ~= "string" then return fallback end
-  local s = val:match("^%s*(.-)%s*$"):lower():gsub("[^%w_-]", "_")
-  return s ~= "" and s or fallback
+local function path_sep()
+  local sep = package.config and package.config:sub(1, 1)
+  return (sep == "/" or sep == "\\") and sep or "/"
 end
 
-function M.set_game(game)
-  local env_game = os.getenv("RUNE_GAME")
-  local raw = (rune and (rune.profile or rune.world or rune.game)) or env_game or game
-  state.game = M.sanitize_key(raw, "default")
+local function join_path(...)
+  local sep = path_sep()
+  local parts = {}
+  for i = 1, select("#", ...) do
+    local p = select(i, ...)
+    if p and p ~= "" then
+      p = tostring(p):gsub("[/\\]+$", "")
+      if i > 1 then p = p:gsub("^[/\\]+", "") end
+      table.insert(parts, p)
+    end
+  end
+  return table.concat(parts, sep)
 end
+
+local function sanitize_seg(s)
+  if type(s) ~= "string" then return nil end
+  local out = s:match("^%s*(.-)%s*$"):lower():gsub("[^%w._-]", "_")
+  out = out:gsub("%.%.+", "_")
+  return out ~= "" and out or nil
+end
+
+local function resolve_config_dir(core)
+  if rune and type(rune.config_dir) == "string" and rune.config_dir ~= "" then
+    return rune.config_dir
+  end
+  if core and type(core.config_dir) == "string" and core.config_dir ~= "" then
+    return core.config_dir
+  end
+  local env = os.getenv("RUNE_CONFIG_DIR")
+  if env and env ~= "" then return env end
+
+  if path_sep() == "\\" then
+    local appdata = os.getenv("APPDATA") or os.getenv("USERPROFILE") or "."
+    return join_path(appdata, "rune")
+  end
+
+  local xdg = os.getenv("XDG_CONFIG_HOME")
+  if xdg and xdg ~= "" then return join_path(xdg, "rune") end
+  local home = os.getenv("HOME") or os.getenv("USERPROFILE") or "."
+  return join_path(home, ".config", "rune")
+end
+
+
+local function ensure_dir(dir)
+  if not dir or dir == "" then return false end
+  if rune and rune.fs and type(rune.fs.mkdir_p) == "function" then
+    local ok, res = pcall(rune.fs.mkdir_p, dir)
+    return ok and (res ~= false)
+  end
+
+  local sep = path_sep()
+  local cmd
+  if sep == "\\" then
+    local safe = dir:gsub('"', "")
+    cmd = string.format('cmd /c if not exist "%s" mkdir "%s"', safe, safe)
+  else
+    cmd = "mkdir -p '" .. dir:gsub("'", "'\\''") .. "'"
+  end
+  local ok, _, code = pcall(os.execute, cmd)
+  if not ok then return false end
+  if type(code) == "number" then return code == 0 end
+  return true
+end
+
+local function notify_identity()
+  if state.game and state.character then
+    for _, fn in ipairs(state.listeners) do
+      pcall(fn, state.game, state.character)
+    end
+  end
+end
+
+function M.sanitize_key(val)
+  return sanitize_seg(val)
+end
+
+-- Auto-detect world name from Rune's session/globals (never defaults to "default")
+function M.detect_game(fallback_game)
+  local raw = (rune and type(rune.profile) == "string" and rune.profile)
+    or (rune and type(rune.world) == "string" and rune.world)
+    or os.getenv("RUNE_GAME")
+    or fallback_game
+    or state.game
+    or M.default_game
+
+  if type(raw) == "string" and raw:lower():find("aard", 1, true) then
+    raw = "aardwolf"
+  end
+
+  local next_game = sanitize_seg(raw)
+  if next_game and next_game ~= state.game then
+    state.game = next_game
+    notify_identity()
+  end
+  return state.game
+end
+
+function M.detect_character()
+  if state.character then return state.character end
+
+  -- 1. Check Rune's session store (survives /reload!)
+  if rune and rune.session and type(rune.session.get) == "function" then
+    local ok, cached = pcall(rune.session.get, "char_name")
+    if ok and type(cached) == "string" and cached ~= "" then
+      M.set_character(cached)
+      return state.character
+    end
+  end
+
+  -- 2. Check cached GMCP packets if available
+  if rune and rune.gmcp and type(rune.gmcp.get) == "function" then
+    for _, pkg in ipairs({ "Char.Base", "char.base", "Char.Status", "char.status" }) do
+      local ok, data = pcall(rune.gmcp.get, pkg)
+      if ok and type(data) == "table" and data.name then
+        M.set_character(data.name)
+        return state.character
+      end
+    end
+  end
+
+  return state.character
+end
+
+function M.set_character(name)
+  local key = sanitize_seg(name)
+  if not key then return false end
+  if rune and rune.session and type(rune.session.set) == "function" then
+    pcall(rune.session.set, "char_name", key)
+  end
+  if key == state.character then return false end
+  state.character = key
+  notify_identity()
+  return true
+end
+
+
+function M.set_game(game)
+  return M.detect_game(game)
+end
+
 
 function M.get_game()
   return state.game
@@ -28,30 +162,31 @@ function M.get_character()
   return state.character
 end
 
-function M.state_dir(sub)
-  local base = (os.getenv("XDG_CONFIG_HOME") or (os.getenv("HOME") .. "/.config"))
-    .. "/rune/" .. sub .. "/" .. state.game
-  os.execute(string.format("mkdir -p %q", base))
-  return base
+function M.has_identity()
+  return state.game ~= nil and state.character ~= nil
 end
 
-function M.state_file(sub, name)
-  local key = M.sanitize_key(name or state.character, "default")
-  return string.format("%s/%s.lua", M.state_dir(sub), key)
+function M.config_root()
+  return resolve_config_dir(M)
+end
+
+-- Returns profiles/<world>/<character> (or nil if world/character isn't known yet)
+function M.profile_dir(character, create)
+  M.detect_game()
+  local char_key = sanitize_seg(character) or state.character
+  if not state.game or not char_key then
+    return nil
+  end
+  local root = resolve_config_dir(M)
+  local dir = join_path(root, "profiles", state.game, char_key)
+  if create then
+    ensure_dir(dir)
+  end
+  return dir
 end
 
 function M.on_identity_change(fn)
   table.insert(state.listeners, fn)
-end
-
-function M.set_character(name)
-  local key = M.sanitize_key(name, "")
-  if key == "" or key == state.character then return false end
-  state.character = key
-  for _, fn in ipairs(state.listeners) do
-    pcall(fn, state.game, state.character)
-  end
-  return true
 end
 
 function M.is_prompt_line(clean)
@@ -59,7 +194,11 @@ function M.is_prompt_line(clean)
 end
 
 function M.is_connected()
-  return not (rune.is_connected) or rune.is_connected()
+  return not (rune and rune.is_connected) or rune.is_connected()
+end
+
+function M.set_sync_flag(key, val)
+  state.sync_flags[key] = (val == nil) and true or (not not val)
 end
 
 function M.consume_sync_flag(key)
@@ -70,9 +209,9 @@ end
 
 function M.sync_on_connect()
   if not M.is_connected() then return end
-  state.sync_flags.time = true
+  M.set_sync_flag("time", true)
   rune.send("time")
-  state.sync_flags.saff = true
+  M.set_sync_flag("saff", true)
   rune.send("saff")
 end
 
