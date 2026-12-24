@@ -1,3 +1,4 @@
+-- ~/.config/rune/modules/group.lua
 local M = {}
 
 local function member_color(pct)
@@ -14,21 +15,20 @@ function M.init(core)
       return
     end
 
-    rune.pane.write("group", rune.style.bold(string.format(" %s (%d)", data.groupname or "Group", #data.members)))
+    rune.pane.write("group", rune.style.bold(string.format(" %s (%d)", data.title or "Group", #data.members)))
     for _, m in ipairs(data.members) do
-      local info = m.info or m
-      local hp   = tonumber(info.hp) or 0
-      local mhp  = tonumber(info.mhp) or tonumber(info.maxhp) or 1
-      local pct  = (mhp > 0) and (hp / mhp) or 1
-      local bar  = core.gauge(hp, mhp, 6, member_color(pct))
+      local hp  = tonumber(m.hp) or 0
+      local mhp = tonumber(m.max_hp) or 1
+      local pct = (mhp > 0) and (hp / mhp) or 1
+      local bar = core.gauge(hp, mhp, 6, member_color(pct))
       rune.pane.write("group", string.format(
         " %-10s [L%d] %s %d/%d",
-        tostring(m.name or "?"):sub(1, 10), tonumber(info.lvl) or 0, bar, hp, mhp
+        tostring(m.name or "?"):sub(1, 10), tonumber(m.level) or 0, bar, hp, mhp
       ))
     end
   end
 
-  rune.gmcp.on("Group", render_group, { name = "aard-gmcp-group" })
+  core.on("group:update", render_group)
   render_group(nil)
 end
 

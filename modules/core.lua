@@ -4,8 +4,12 @@ local M = {}
 local state = {
   game = nil,
   character = nil,
-  sync_flags = { time = false, saff = false },
+  sync_flags = {},
   listeners = {},
+  bus = {},
+  capabilities = {},
+  adapter = nil,
+  manifest = nil,
 }
 
 local function path_sep()
@@ -55,7 +59,6 @@ local function resolve_config_dir(core)
   return join_path(home, ".config", "rune")
 end
 
-
 local function ensure_dir(dir)
   if not dir or dir == "" then return false end
   if rune and rune.fs and type(rune.fs.mkdir_p) == "function" then
@@ -89,7 +92,101 @@ function M.sanitize_key(val)
   return sanitize_seg(val)
 end
 
--- Auto-detect world name from Rune's session/globals (never defaults to "default")
+-- Event Bus
+function M.on(event, fn)
+  if type(event) ~= "string" or type(fn) ~= "function" then return end
+  state.bus[event] = state.bus[event] or {}
+  table.insert(state.bus[event], fn)
+end
+
+function M.emit(event, ...)
+  local handlers = state.bus[event]
+  if not handlers then return end
+  for _, fn in ipairs(handlers) do
+    pcall(fn, ...)
+  end
+end
+
+-- Capabilities
+function M.set_capabilities(caps)
+  state.capabilities = {}
+  if type(caps) ~= "table" then return end
+  for k, v in pairs(caps) do
+    if type(k) == "number" then
+      state.capabilities[tostring(v)] = true
+    else
+      state.capabilities[tostring(k)] = not not v
+    end
+  end
+  M.emit("capabilities:changed", state.capabilities)
+end
+
+function M.has_capability(name)
+  if next(state.capabilities) == nil then return true end
+  return state.capabilities[name] == true
+end
+
+function M.get_capabilities()
+  return state.capabilities
+end
+
+-- Adapter Discovery & Registry
+function M.load_adapter(raw_name)
+  local root = resolve_config_dir(M)
+  local worlds_dir = join_path(root, "worlds")
+  local candidate = sanitize_seg(raw_name)
+  local chosen_id = candidate
+
+  local list_cmd = (path_sep() == "\\")
+    and ('dir /b /ad "' .. worlds_dir:gsub('"', "") .. '" 2>nul')
+    or ("ls -1 '" .. worlds_dir:gsub("'", "'\\''") .. "' 2>/dev/null")
+
+  local pipe = io.popen(list_cmd)
+  if pipe then
+    for entry in pipe:lines() do
+      local dir_id = sanitize_seg(entry)
+      if dir_id and dir_id:sub(1, 1) ~= "_" then
+        local manifest_path = join_path(worlds_dir, dir_id, "manifest.lua")
+        local chunk = loadfile(manifest_path)
+        if chunk then
+          local ok, manifest = pcall(chunk)
+          if ok and type(manifest) == "table" then
+            local matched = (manifest.id == candidate)
+              or (type(manifest.match) == "function" and pcall(manifest.match, raw_name) and manifest.match(raw_name))
+            if matched then
+              chosen_id = manifest.id or dir_id
+              state.manifest = manifest
+              if manifest.capabilities then
+                M.set_capabilities(manifest.capabilities)
+              end
+              break
+            end
+          end
+        end
+      end
+    end
+    pipe:close()
+  end
+
+  if chosen_id then
+    local adapter_path = join_path(worlds_dir, chosen_id, "adapter.lua")
+    local chunk = loadfile(adapter_path)
+    if chunk then
+      local ok, adapter = pcall(chunk)
+      if ok and type(adapter) == "table" then
+        state.adapter = adapter
+      end
+    end
+  end
+
+  return chosen_id
+end
+
+function M.get_adapter()
+  return state.adapter
+end
+
+-- Identity Detection
 function M.detect_game(fallback_game)
   local raw = (rune and type(rune.profile) == "string" and rune.profile)
     or (rune and type(rune.world) == "string" and rune.world)
@@ -97,10 +194,6 @@ function M.detect_game(fallback_game)
     or fallback_game
     or state.game
     or M.default_game
-
-  if type(raw) == "string" and raw:lower():find("aard", 1, true) then
-    raw = "aardwolf"
-  end
 
   local next_game = sanitize_seg(raw)
   if next_game and next_game ~= state.game then
@@ -113,7 +206,6 @@ end
 function M.detect_character()
   if state.character then return state.character end
 
-  -- 1. Check Rune's session store (survives /reload!)
   if rune and rune.session and type(rune.session.get) == "function" then
     local ok, cached = pcall(rune.session.get, "char_name")
     if ok and type(cached) == "string" and cached ~= "" then
@@ -122,7 +214,6 @@ function M.detect_character()
     end
   end
 
-  -- 2. Check cached GMCP packets if available
   if rune and rune.gmcp and type(rune.gmcp.get) == "function" then
     for _, pkg in ipairs({ "Char.Base", "char.base", "Char.Status", "char.status" }) do
       local ok, data = pcall(rune.gmcp.get, pkg)
@@ -148,11 +239,9 @@ function M.set_character(name)
   return true
 end
 
-
 function M.set_game(game)
   return M.detect_game(game)
 end
-
 
 function M.get_game()
   return state.game
@@ -170,7 +259,6 @@ function M.config_root()
   return resolve_config_dir(M)
 end
 
--- Returns profiles/<world>/<character> (or nil if world/character isn't known yet)
 function M.profile_dir(character, create)
   M.detect_game()
   local char_key = sanitize_seg(character) or state.character
@@ -185,12 +273,23 @@ function M.profile_dir(character, create)
   return dir
 end
 
+function M.state_file(name)
+  local root = resolve_config_dir(M)
+  local game_key = state.game or M.detect_game() or "default"
+  local dir = join_path(root, "state", game_key)
+  ensure_dir(dir)
+  return join_path(dir, tostring(name) .. ".lua")
+end
+
 function M.on_identity_change(fn)
   table.insert(state.listeners, fn)
 end
 
 function M.is_prompt_line(clean)
-  return clean:find("hp ", 1, true) and clean:find("tnl]", 1, true)
+  if state.adapter and type(state.adapter.is_prompt_line) == "function" then
+    return state.adapter.is_prompt_line(clean)
+  end
+  return false
 end
 
 function M.is_connected()
@@ -209,10 +308,9 @@ end
 
 function M.sync_on_connect()
   if not M.is_connected() then return end
-  M.set_sync_flag("time", true)
-  rune.send("time")
-  M.set_sync_flag("saff", true)
-  rune.send("saff")
+  if state.adapter and type(state.adapter.sync_on_connect) == "function" then
+    state.adapter.sync_on_connect(M)
+  end
 end
 
 function M.gauge(cur, max, width, color_fn)
@@ -220,6 +318,76 @@ function M.gauge(cur, max, width, color_fn)
   local filled = math.floor(pct * width + 0.5)
   local bar = string.rep("█", filled) .. string.rep("░", width - filled)
   return type(color_fn) == "function" and color_fn(bar) or bar
+end
+
+local function deep_merge(base, override)
+  local out = {}
+  if type(base) == "table" then
+    for k, v in pairs(base) do out[k] = v end
+  end
+  if type(override) == "table" then
+    for k, v in pairs(override) do
+      if type(v) == "table" and type(out[k]) == "table" then
+        out[k] = deep_merge(out[k], v)
+      else
+        out[k] = v
+      end
+    end
+  end
+  return out
+end
+
+local function load_lua_table(path)
+  if not path or path == "" or type(path) ~= "string" then return nil end
+  local chunk = loadfile(path)
+  if not chunk then return nil end
+  local ok, data = pcall(chunk)
+  if ok and type(data) == "table" then return data end
+  return nil
+end
+
+-- Merges profiles/<game>/_default/<file>.lua -> profiles/<game>/<char>/<file>.lua
+function M.load_profile_table(name, character)
+  local root = resolve_config_dir(M)
+  local game_key = state.game or M.detect_game()
+  if not game_key then return {} end
+
+  local char_key = sanitize_seg(character) or state.character
+  local merged = {}
+
+  local default_path = join_path(root, "profiles", game_key, "_default", name .. ".lua")
+  merged = deep_merge(merged, load_lua_table(default_path))
+
+  if char_key then
+    local char_path = join_path(root, "profiles", game_key, char_key, name .. ".lua")
+    merged = deep_merge(merged, load_lua_table(char_path))
+  end
+
+  return merged
+end
+
+function M.doctor_report()
+  local caps = {}
+  for k, v in pairs(state.capabilities or {}) do
+    if v then table.insert(caps, k) end
+  end
+  table.sort(caps)
+
+  local gmcp_keys = {}
+  if rune and rune.gmcp and type(rune.gmcp.keys) == "function" then
+    local ok, keys = pcall(rune.gmcp.keys)
+    if ok and type(keys) == "table" then gmcp_keys = keys end
+  end
+
+  return {
+    config_root = resolve_config_dir(M),
+    game = state.game or "(none)",
+    character = state.character or "(none)",
+    adapter = state.adapter and (state.manifest and state.manifest.id or "loaded") or "(fallback/none)",
+    profile_dir = M.profile_dir(state.character, false) or "(unresolved)",
+    capabilities = #caps > 0 and table.concat(caps, ", ") or "(all/default)",
+    gmcp_keys = #gmcp_keys > 0 and table.concat(gmcp_keys, ", ") or "(unavailable)",
+  }
 end
 
 return M

@@ -1,3 +1,11 @@
 logs/
 *.log
 *.tmp
+store.json
+state/
+*~
+
+# Ignore character-specific overrides, keep shared defaults
+profiles/*/*
+!profiles/*/_default/
+!profiles/*/_default/**

@@ -1,21 +1,40 @@
-# Rune MUD Client — Aardwolf Setup
+# Rune MUD Client — Modular Setup (Aardwolf Included)
 
-Ergonomic 3-column HUD, GMCP vitals/group/chat routing, live affect tracking, auto-scaling spell roles, and numpad navigation for **Aardwolf MUD** (`aardmud.org:4000`) on **Rune MUD Client**.
+Ergonomic 3-column HUD, GMCP vitals/group/chat routing, live affect tracking, auto-scaling spell roles, and numpad navigation for **Rune MUD Client**—structured so shared UI modules stay decoupled from game-specific adapters.
 
 ---
 
 ## 1. File Structure
 
-Copy these files into your Rune config directory (`~/.config/rune/` on Linux/macOS, or `%APPDATA%\rune\` on Windows):
+Copy this config into your Rune config directory (`~/.config/rune/` on Linux/macOS, or `%APPDATA%\rune\` on Windows):
 
 ```text
 ~/.config/rune/
-├── init.lua       # 3-column layout, pane sizes, and F1–F4 sidebar toggles
-├── aardwolf.lua   # GMCP handlers, triggers, status gauges, smart spell roles, numpad binds
-└── README.md      # This setup guide
+├── init.lua                    # Bootstrapper, /reload cache clear, adapter + profile merge
+├── .gitignore                  # Ignores local runtime state (store.json, state/)
+├── README.md                   # This setup guide
+├── modules/
+│   ├── core.lua                # Event bus, capability registry, state_file(), profile merge
+│   ├── layout.lua              # Capability-aware 3-column layout & F1–F4 toggles
+│   ├── status.lua              # Schema-driven vitals/status bar
+│   ├── affects.lua             # Active buffs, timers & skill/spell modifiers pane
+│   ├── chat.lua                # Channel/tell/gtell consumer
+│   ├── events.lua              # INFO/events consumer
+│   ├── group.lua               # Group roster & HP gauges
+│   ├── map.lua                 # Side-pane map capture & room/exit refresh
+│   └── doctor.lua              # `ui doctor` runtime diagnostic command
+├── worlds/
+│   ├── _template/              # Starter manifest + adapter for porting other MUDs
+│   └── aardwolf/
+│       ├── manifest.lua        # Identity matcher & capability declarations
+│       └── adapter.lua         # GMCP hooks, triggers, aff/saff sync, bus emitters
+└── profiles/
+    └── aardwolf/
+        ├── _default/           # Shared defaults (e.g., layout.lua overrides)
+        └── <character>/        # Per-character overrides (gitignored if local/private)
 ```
 
-> **Tip for multiple MUDs:** To keep Aardwolf isolated from other MUDs on a new device, put these files in `~/.config/rune-aardwolf/` and launch with:
+> **Tip for multiple MUDs:** Keep isolated configs or worlds per server, or set `RUNE_GAME=<world_id>` / launch with:
 > `rune --config-dir ~/.config/rune-aardwolf aardmud.org 4000`
 
 ---
@@ -35,7 +54,7 @@ automap on
 protocols gmcp on
 ```
 
-_(Note: After enabling GMCP or changing subscriptions in `aardwolf.lua`, restart Rune once so GMCP negotiates cleanly on login.)_
+_(Note: After enabling GMCP or changing subscriptions in `worlds/aardwolf/adapter.lua`, restart Rune once so GMCP negotiates cleanly on login.)_
 
 ---
 
@@ -82,37 +101,33 @@ _(Optional — Linux X11 Mouse Wheel Scroll: Install `imwheel` and map `WheelUp`
 
 ---
 
-## 4. Layout Overview (`init.lua`)
+## 4. Layout Overview (`modules/layout.lua`)
 
 ```text
 +--------------------+----------------------------------+--------------------+
-
 |       chat         |             events               |      affects       |
 |  (channels/tells/  +----------------------------------+  (active buffs +   |
 |   gtell highlights)|                                  |   skill/spell mods)|
 +----------+---------+             output               +--------------------+
-
 |   map    |roomchars|       (main room & combat)       |       group        |
 | (ASCII)  |[P][M][I]|                                  |  (party HP bars)   |
 +----------+---------+----------------------------------+--------------------+
-
 | > input                                                                    |
 +----------------------------------------------------------------------------+
-
 | HP [████] | MP [████] | MV [████] | TNL | QT | H/T | Target [███] | Time   |
 +----------------------------------------------------------------------------+
 ```
 
 ### Layout Toggle Keys
 
-- **`F1`** — Toggle Left Column (`chat` + `map` + `roomchars`)
-- **`F2`** — Toggle Right Combat Column (`affects` + `group`)
-- **`F3`** — Toggle Top `events` Strip
-- **`F4`** — Toggle `group` Pane Only
+- **`F1`** — Toggle `chat` + `map` + `roomchars`
+- **`F2`** — Toggle `affects`
+- **`F3`** — Toggle `events`
+- **`F4`** — Toggle `group`
 
 ---
 
-## 5. Controls, Quick Roles & Custom Aliases (`aardwolf.lua`)
+## 5. Controls, Quick Roles & Custom Aliases
 
 ### Navigation
 
@@ -125,7 +140,7 @@ _(Optional — Linux X11 Mouse Wheel Scroll: Install `imwheel` and map `WheelUp`
 
 Run **`spells`** once after logging in or training new spells so `Alt+1`–`Alt+4` automatically pick your strongest practiced (`> 1%`) spells:
 
-- **`Alt+1`** — Strongest practiced attack spell (`magic missile` → `burning hands` → `fireball` → etc.)
+- **`Alt+1`** — Strongest practiced attack spell (`magic missile` -> `burning hands` -> `fireball` -> etc.)
 - **`Alt+2`** — Strongest practiced debuff (`chill touch`, `web`, `blindness`, `curse`, etc.)
 - **`Alt+3`** — Smart Buff-Up (casts your next practiced defensive buff not currently active in `affects`)
 - **`Alt+4`** — Strongest practiced heal spell (falls back to `quaff heal` if none practiced)
@@ -133,8 +148,23 @@ Run **`spells`** once after logging in or training new spells so `Alt+1`–`Alt+
 - **`Alt+7` / `Alt+8` / `Alt+9`** — `consider all` / `scan` / `where`
 - **`Alt+0`** — Emergency `recall`
 
-### Custom In-Game Commands
+### Custom Commands & Diagnostics
 
-- **`mmap`** — Prints the full map in **both** the main `output` window and the `map` pane.
+- **Side-pane `map`** — Captures `<MAPSTART>`/`{BIGMAP}` blocks into the `map` pane and refreshes on door/exit changes (main `output` stays clean).
 - **`spells` / `aff` / `saff` / `time`** — Syncs practiced spells, active buffs/modifiers, and in-game MUD time into the UI.
-- **`/reload`** — Reloads `init.lua` and `aardwolf.lua` live without disconnecting.
+- **`ui doctor`** — Prints active `config_root`, `game`, `character`, `adapter`, `capabilities`, and GMCP keys to `events`.
+- **`/reload`** — Reloads `init.lua`, `modules/*`, and `worlds/*` live without disconnecting.
+
+---
+
+## 6. Adding Another MUD & Repo Hygiene
+
+1. Copy `worlds/_template/` to `worlds/<your_mud>/`.
+2. Set `id`, `name`, `match(raw)`, and `capabilities` in `manifest.lua`.
+3. Implement `is_prompt_line(clean)`, `sync_on_connect(core)`, and `init(core)` in `adapter.lua`, emitting normalized bus events (`status:*`, `comms:message`, `events:push`, `affects:*`, `group:update`, `room:info`, `map:capture`).
+
+If `store.json` was tracked in Git prior to this refactor, untrack it before your next commit:
+
+```bash
+git rm --cached store.json
+```

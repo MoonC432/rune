@@ -1,14 +1,12 @@
+-- ~/.config/rune/modules/events.lua
 local M = {}
 
-function M.init(_)
-  rune.trigger.starts("INFO:", function(_, ctx)
-    rune.pane.write("events", ctx.line:raw())
-    return false
-  end, { name = "aard-event-info" })
-
-  rune.trigger.regex("^\\{/?room(?:chars|objs)\\}\\s*$", function()
-    return false
-  end, { name = "aard-gag-roomtags" })
+function M.init(core)
+  core.on("events:push", function(line)
+    if type(line) == "string" and line ~= "" then
+      rune.pane.write("events", line)
+    end
+  end)
 end
 
 return M
